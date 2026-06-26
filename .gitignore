@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+.deps/
+
+# Remix / build artifacts
+artifacts/
+.remix/
+*.abi
+*.bin
+
+# Environment
+.env
+.env.local
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db
