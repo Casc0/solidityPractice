@@ -9,22 +9,32 @@ pragma solidity ^0.8.0;
  * Operaciones del dominio:
  * - Registrar subsidios.
  * - Consultar su informacion.
+ * - Modificar los datos de un subsidio existente.
  * - Actualizar su estado.
  * - Almacenar observaciones de seguimiento asociadas a cada subsidio.
  *
  * Control de acceso (dos niveles):
  * - propietario: autoridad central del Ministerio (quien despliega).
- *   Unico que puede dar de alta/baja operadores.
- * - operadores: las distintas oficinas/funcionarios autorizados a operar
- *   (registrar subsidios y actualizar estados). No gestionan la lista de
- *   operadores.
+ *   Unico que puede dar de alta/baja oficinas.
+ * - oficinas: las distintas oficinas/delegaciones autorizadas a operar.
+ *   Cada address representa a UNA oficina (no a un funcionario individual);
+ *   la oficina conserva su identidad aunque rote el personal.
+ *
+ * Regla de responsabilidad:
+ * - Cada subsidio queda a cargo de la oficina que lo registro (otorgadoPor).
+ *   Solo esa oficina responsable (o la autoridad central) puede modificarlo,
+ *   actualizar su estado o eliminarlo. Otras oficinas no pueden tocarlo.
  *
  * Decisiones de diseño:
  * - El estado vigente NO se guarda como campo; se deriva de la ultima
  *   Actualizacion del historial (unica fuente de verdad).
- * - Datos sensibles (telefono) NO van en claro on-chain: se guarda solo su
- *   hash. El dato real vive off-chain en la BD del Ministerio. El hash sirve
- *   para verificar integridad (que el dato no haya sido alterado).
+ * - Datos sensibles (telefono, nombre del emprendimiento) NO van en claro
+ *   on-chain: se guarda solo su hash. El dato real vive off-chain en la BD
+ *   del Ministerio. El hash sirve para verificar integridad (que el dato no
+ *   haya sido alterado), no para leerlo.
+ * - El CUIT SI va en claro: es informacion publica (las empresas, cooperativas
+ *   y emprendimientos figuran en registros mercantiles/tributarios publicos),
+ *   por lo que no compromete la privacidad del beneficiario.
  */
 contract RegistroSubsidio {
 
@@ -32,13 +42,14 @@ contract RegistroSubsidio {
 
     struct Subsidio {
         uint256 idSubsidio;
-        uint256 fechaOtorgamiento;  // pasada por parametro (puede ser anterior a hoy)
-        address otorgadoPor;        // address de la oficina que registro
+        uint256 fechaOtorgamiento;       // pasada por parametro (puede ser anterior a hoy)
+        address otorgadoPor;             // oficina responsable del subsidio
         uint256 montoNules;
-        uint256 cuitn;              // clave unica de identificacion tributaria null
-        string  rubro;
-        bytes32 hashTelefono;       // hash del telefono; dato real en BD off-chain
-        bool    existe;             // patron de existencia (Ejercicio 5)
+        uint256 cuitn;                   // CUITN: Clave Unica de Identificacion Null 
+        uint8  rubro;
+        bytes32 hashNombreEmprendimiento;// hash del nombre; dato real en BD off-chain
+        bytes32 hashTelefono;            // hash del telefono; dato real en BD off-chain
+        bool    existe;                  // patron de existencia (Ejercicio 5)
     }
 
     struct Actualizacion {
@@ -46,28 +57,31 @@ contract RegistroSubsidio {
         address modificadoPor;      // que oficina hizo el cambio (trazabilidad)
         Estado  nuevoEstado;
         uint256 idSubsidio;         // a que subsidio pertenece (referencia, no copia)
-        string  hashInforme;        // hash de la observacion; texto real off-chain
+        bytes32  hashInforme;        // hash de la observacion; texto real off-chain
     }
 
     address public propietario;                  // autoridad central del Ministerio
     uint256 public constant COSTO = 500;         // wei requeridos para agregar
 
-    mapping(address => bool) public esOperador;  // oficinas autorizadas a operar
+    mapping(address => bool)   public esOficina;     // oficinas autorizadas a operar
+    mapping(address => string) public nombreOficina; // identidad legible de cada oficina
 
     mapping(uint256 => Subsidio) internal subsidios;
     mapping(uint256 => Actualizacion[]) internal historial;
     uint256[] internal ids;                      // para poder enumerar
 
     // EVENTOS (utiles para ver lo que pasa en Remix)
-    event OperadorAgregado(address indexed operador);
-    event OperadorQuitado(address indexed operador);
+    event OficinaRegistrada(address indexed oficina, string nombre);
+    event OficinaQuitada(address indexed oficina);
     event SubsidioAgregado(uint256 indexed id, uint256 cuitn, uint256 monto);
-    event SubsidioActualizado(uint256 indexed id, Estado nuevoEstado, string hashInforme);
+    event SubsidioModificado(uint256 indexed id);
+    event SubsidioActualizado(uint256 indexed id, Estado nuevoEstado, bytes32 hashInforme);
     event SubsidioEliminado(uint256 indexed id);
 
     constructor() {
         propietario = msg.sender;
-        esOperador[msg.sender] = true;   // la autoridad central tambien opera
+        esOficina[msg.sender] = true;              // la autoridad central tambien opera
+        nombreOficina[msg.sender] = "Autoridad Central";
     }
 
     modifier soloPropietario() {
@@ -75,25 +89,42 @@ contract RegistroSubsidio {
         _;
     }
 
-    modifier soloOperador() {
-        require(esOperador[msg.sender], "No autorizado para operar");
+    modifier soloOficina() {
+        require(esOficina[msg.sender], "No autorizado para operar");
         _;
     }
 
-    // ---- GESTION DE OPERADORES ----
-
-    function agregarOperador(address _op) external soloPropietario {
-        require(_op != address(0), "Address invalida");
-        require(!esOperador[_op], "Ya es operador");
-        esOperador[_op] = true;
-        emit OperadorAgregado(_op);
+    /**
+     * Solo la oficina que registro el subsidio, o la autoridad central, pueden
+     * modificarlo/actualizarlo/eliminarlo. Tambien valida que el subsidio exista.
+     */
+    modifier soloOficinaResponsable(uint256 _id) {
+        require(subsidios[_id].existe, "El subsidio no existe");
+        require(
+            msg.sender == subsidios[_id].otorgadoPor || msg.sender == propietario,
+            "Solo la oficina responsable o la autoridad central"
+        );
+        _;
     }
 
-    function quitarOperador(address _op) external soloPropietario {
-        require(esOperador[_op], "No es operador");
-        require(_op != propietario, "No se puede quitar a la autoridad central");
-        esOperador[_op] = false;
-        emit OperadorQuitado(_op);
+    // ---- GESTION DE OFICINAS ----
+
+    function registrarOficina(address _oficina, string calldata _nombre)
+        external
+        soloPropietario
+    {
+        require(_oficina != address(0), "Address invalida");
+        require(!esOficina[_oficina], "Ya es una oficina registrada");
+        esOficina[_oficina] = true;
+        nombreOficina[_oficina] = _nombre;
+        emit OficinaRegistrada(_oficina, _nombre);
+    }
+
+    function quitarOficina(address _oficina) external soloPropietario {
+        require(esOficina[_oficina], "No es una oficina registrada");
+        require(_oficina != propietario, "No se puede quitar a la autoridad central");
+        esOficina[_oficina] = false;
+        emit OficinaQuitada(_oficina);
     }
 
     // ---- OPERACIONES SOBRE SUBSIDIOS ----
@@ -101,6 +132,7 @@ contract RegistroSubsidio {
     /**
      * REGISTRAR SUBSIDIO
      * Cobra COSTO en wei. Rechaza si no se paga o si el id ya existe.
+     * El subsidio queda a cargo de la oficina que lo registra (msg.sender).
      * Crea el subsidio y registra la primera Actualizacion (estado Activo).
      */
     function agregarSubsidio(
@@ -108,10 +140,11 @@ contract RegistroSubsidio {
         uint256 _fechaOtorgamiento,
         uint256 _montoNules,
         uint256 _cuitn,
-        string calldata _rubro,
+        uint8 _rubro,
+        bytes32 _hashNombreEmprendimiento,
         bytes32 _hashTelefono,
-        string calldata _hashInformeInicial
-    ) external payable soloOperador {
+        bytes32 _hashInformeInicial
+    ) external payable soloOficina {
         require(msg.value >= COSTO, "Debe pagar el costo para agregar");
         require(!subsidios[_id].existe, "El subsidio ya existe");
 
@@ -122,6 +155,7 @@ contract RegistroSubsidio {
             montoNules: _montoNules,
             cuitn: _cuitn,
             rubro: _rubro,
+            hashNombreEmprendimiento: _hashNombreEmprendimiento,
             hashTelefono: _hashTelefono,
             existe: true
         });
@@ -141,6 +175,34 @@ contract RegistroSubsidio {
     }
 
     /**
+     * MODIFICAR SUBSIDIO
+     * Corrige los datos editables de un subsidio existente.
+     * Solo la oficina responsable (o la autoridad central) puede hacerlo.
+     * No se puede cambiar el id (identidad) ni la oficina responsable.
+     */
+    function modificarSubsidio(
+        uint256 _id,
+        uint256 _fechaOtorgamiento,
+        uint256 _montoNules,
+        uint256 _cuitn,
+        uint8 _rubro,
+        bytes32 _hashNombreEmprendimiento,
+        bytes32 _hashTelefono
+    ) external soloOficinaResponsable(_id) {
+        require(estadoActual(_id) != Estado.Eliminado, "El subsidio esta eliminado");
+
+        Subsidio storage s = subsidios[_id];
+        s.fechaOtorgamiento = _fechaOtorgamiento;
+        s.montoNules = _montoNules;
+        s.cuitn = _cuitn;
+        s.rubro = _rubro;
+        s.hashNombreEmprendimiento = _hashNombreEmprendimiento;
+        s.hashTelefono = _hashTelefono;
+
+        emit SubsidioModificado(_id);
+    }
+
+    /**
      * CONSULTAR SUBSIDIO
      * Lectura pura (view): no cuesta gas llamada desde afuera.
      */
@@ -153,13 +215,13 @@ contract RegistroSubsidio {
      * ACTUALIZAR ESTADO / AGREGAR OBSERVACION DE SEGUIMIENTO
      * Agrega una Actualizacion al historial. El estado vigente es el ultimo.
      * El hashInforme documenta la observacion asociada al cambio.
+     * Solo la oficina responsable (o la autoridad central).
      */
     function actualizarEstado(
         uint256 _id,
         Estado _nuevoEstado,
-        string calldata _hashInforme
-    ) external soloOperador {
-        require(subsidios[_id].existe, "El subsidio no existe");
+        bytes32 _hashInforme
+    ) external soloOficinaResponsable(_id) {
         require(estadoActual(_id) != Estado.Eliminado, "El subsidio esta eliminado");
 
         historial[_id].push(Actualizacion({
