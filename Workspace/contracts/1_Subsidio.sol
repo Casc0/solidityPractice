@@ -1,41 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.0;
 
-/**
- * RegistroSubsidio
- * Prototipo de registro de subsidios para el Ministerio de Desarrollo
- * Productivo de la Isla Null. Solo para simulacion en Remix.
- *
- * Operaciones del dominio:
- * - Registrar subsidios.
- * - Consultar su informacion.
- * - Modificar los datos de un subsidio existente.
- * - Actualizar su estado.
- * - Almacenar observaciones de seguimiento asociadas a cada subsidio.
- *
- * Control de acceso (dos niveles):
- * - propietario: autoridad central del Ministerio (quien despliega).
- *   Unico que puede dar de alta/baja oficinas.
- * - oficinas: las distintas oficinas/delegaciones autorizadas a operar.
- *   Cada address representa a UNA oficina (no a un funcionario individual);
- *   la oficina conserva su identidad aunque rote el personal.
- *
- * Regla de responsabilidad:
- * - Cada subsidio queda a cargo de la oficina que lo registro (otorgadoPor).
- *   Solo esa oficina responsable (o la autoridad central) puede modificarlo,
- *   actualizar su estado o eliminarlo. Otras oficinas no pueden tocarlo.
- *
- * Decisiones de diseño:
- * - El estado vigente NO se guarda como campo; se deriva de la ultima
- *   Actualizacion del historial (unica fuente de verdad).
- * - Datos sensibles (telefono, nombre del emprendimiento) NO van en claro
- *   on-chain: se guarda solo su hash. El dato real vive off-chain en la BD
- *   del Ministerio. El hash sirve para verificar integridad (que el dato no
- *   haya sido alterado), no para leerlo.
- * - El CUIT SI va en claro: es informacion publica (las empresas, cooperativas
- *   y emprendimientos figuran en registros mercantiles/tributarios publicos),
- *   por lo que no compromete la privacidad del beneficiario.
- */
 contract RegistroSubsidio {
 
     enum Estado { Activo, EnIncumplimiento, Finalizado, Eliminado }
@@ -45,7 +10,6 @@ contract RegistroSubsidio {
         uint256 fechaOtorgamiento;       // pasada por parametro (puede ser anterior a hoy)
         address otorgadoPor;             // oficina responsable del subsidio
         uint256 montoNules;
-        uint256 cuitn;                   // CUITN: Clave Unica de Identificacion Null 
         uint8  rubro;
         bytes32 hashNombreEmprendimiento;// hash del nombre; dato real en BD off-chain
         bytes32 hashTelefono;            // hash del telefono; dato real en BD off-chain
@@ -73,7 +37,7 @@ contract RegistroSubsidio {
     // EVENTOS (utiles para ver lo que pasa en Remix)
     event OficinaRegistrada(address indexed oficina, string nombre);
     event OficinaQuitada(address indexed oficina);
-    event SubsidioAgregado(uint256 indexed id, uint256 cuitn, uint256 monto);
+    event SubsidioAgregado(uint256 indexed id, uint256 monto);
     event SubsidioModificado(uint256 indexed id);
     event SubsidioActualizado(uint256 indexed id, Estado nuevoEstado, bytes32 hashInforme);
     event SubsidioEliminado(uint256 indexed id);
@@ -139,7 +103,6 @@ contract RegistroSubsidio {
         uint256 _id,
         uint256 _fechaOtorgamiento,
         uint256 _montoNules,
-        uint256 _cuitn,
         uint8 _rubro,
         bytes32 _hashNombreEmprendimiento,
         bytes32 _hashTelefono,
@@ -153,7 +116,6 @@ contract RegistroSubsidio {
             fechaOtorgamiento: _fechaOtorgamiento,
             otorgadoPor: msg.sender,
             montoNules: _montoNules,
-            cuitn: _cuitn,
             rubro: _rubro,
             hashNombreEmprendimiento: _hashNombreEmprendimiento,
             hashTelefono: _hashTelefono,
@@ -171,7 +133,7 @@ contract RegistroSubsidio {
             hashInforme: _hashInformeInicial
         }));
 
-        emit SubsidioAgregado(_id, _cuitn, _montoNules);
+        emit SubsidioAgregado(_id, _montoNules);
     }
 
     /**
@@ -184,7 +146,6 @@ contract RegistroSubsidio {
         uint256 _id,
         uint256 _fechaOtorgamiento,
         uint256 _montoNules,
-        uint256 _cuitn,
         uint8 _rubro,
         bytes32 _hashNombreEmprendimiento,
         bytes32 _hashTelefono
@@ -194,7 +155,6 @@ contract RegistroSubsidio {
         Subsidio storage s = subsidios[_id];
         s.fechaOtorgamiento = _fechaOtorgamiento;
         s.montoNules = _montoNules;
-        s.cuitn = _cuitn;
         s.rubro = _rubro;
         s.hashNombreEmprendimiento = _hashNombreEmprendimiento;
         s.hashTelefono = _hashTelefono;
